@@ -38,14 +38,21 @@ class LoginError(Exception):
 
 
 def _resort_url(resort: str, elevation: str) -> str:
-    return f"https://www.snow-forecast.com/resorts/{resort}/6day/{elevation}"
+    # /12day/ is the premium extended forecast (what the membership pays for) —
+    # /6day/ turned out to be free/ungated and never exercises the login flow.
+    return f"https://www.snow-forecast.com/resorts/{resort}/12day/{elevation}"
+
+
+def _dismiss_cookie_consent(page) -> None:
+    # The Quantcast CMP2 consent banner overlays the whole page and intercepts
+    # clicks on anything underneath it (including the login form) until
+    # dismissed. We don't care about the user's cookie choice for scraping,
+    # so just remove it outright rather than trying to click through it.
+    page.evaluate("document.getElementById('qc-cmp2-container')?.remove()")
 
 
 def _submit_login(page) -> None:
-    try:
-        page.get_by_role("button", name=re.compile(r"accept", re.I)).click(timeout=3000)
-    except PWTimeout:
-        pass
+    _dismiss_cookie_consent(page)
 
     email_sel = 'input[name="member[user_name]"]'
     pass_sel = 'input[name="member[user_password]"]'
@@ -187,11 +194,15 @@ def scrape_resort(resort: str, elevation: str = "mid") -> dict:
         context = browser.new_context(storage_state=storage_state) if storage_state else browser.new_context()
         page = context.new_page()
         page.goto(url, wait_until="domcontentloaded")
+        html = page.content()
 
-        if "login" in page.url.lower():
+        # The site doesn't redirect to /login when logged out — a gated page
+        # (e.g. /12day/) just silently serves the free /6day/ equivalent instead,
+        # with '"logged_in":false' embedded in the page. That's the real signal.
+        if '"logged_in":false' in html:
             page.goto(LOGIN_URL, wait_until="domcontentloaded")
             _submit_login(page)
-            if "/login" in page.url.lower():
+            if page.query_selector('input[name="member[user_name]"]'):
                 browser.close()
                 raise LoginError("Login failed — still on the login page after submitting credentials")
             s3cache.put_session_state(context.storage_state())
@@ -212,7 +223,7 @@ def scrape_resort(resort: str, elevation: str = "mid") -> dict:
     if not has_forecast or len(html) < 100_000:
         raise ResortNotFoundError(
             f"{resort!r} ({elevation}) doesn't look like a valid resort on snow-forecast.com — "
-            f"check the slug matches the site's URL exactly, e.g. https://www.snow-forecast.com/resorts/{resort}/6day/{elevation}"
+            f"check the slug matches the site's URL exactly, e.g. https://www.snow-forecast.com/resorts/{resort}/12day/{elevation}"
         )
 
     soup = BeautifulSoup(html, "lxml")
