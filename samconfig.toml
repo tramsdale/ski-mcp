@@ -1,0 +1,12 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "ski-mcp-scraper"
+resolve_s3 = true
+resolve_image_repos = true
+s3_prefix = "ski-mcp-scraper"
+region = "eu-west-2"
+capabilities = "CAPABILITY_IAM"
+
+[default.global.parameters]
+region = "eu-west-2"

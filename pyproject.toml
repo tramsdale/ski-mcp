@@ -1,0 +1,21 @@
+[project]
+name = "ski-mcp"
+version = "0.1.0"
+description = "MCP server wrapping a premium snow-forecast.com membership for ski guides"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "boto3>=1.35.0",
+]
+
+[dependency-groups]
+dev = ["pytest", "pytest-mock"]
+# Only needed for local scraper development/testing — NOT installed into
+# .venv-server, so Zappa's deploy package stays small. The actual scraper
+# Lambda gets these via scraper_lambda/requirements.txt in its Docker build.
+scraper = ["playwright>=1.48.0", "beautifulsoup4>=4.12.3", "lxml>=5.3.0", "python-dotenv>=1.0.1"]
+server = ["flask>=3.1", "zappa>=0.59", "requests"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

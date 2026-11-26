@@ -1,0 +1,67 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  ski-mcp scraper — logs into snow-forecast.com and caches forecast data to
+  S3. Scheduled pre-warm sweep over the favorite resorts; also invoked
+  directly (sync or async) by the MCP server Lambda for on-demand resorts.
+
+Parameters:
+  SnowUser:
+    Type: String
+    NoEcho: true
+  SnowPass:
+    Type: String
+    NoEcho: true
+  CacheBucketName:
+    Type: String
+    Default: ski-mcp-cache-758655430746
+
+Resources:
+  CacheBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref CacheBucketName
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireOldForecasts
+            Status: Enabled
+            Prefix: forecast/
+            ExpirationInDays: 14
+
+  ScraperFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      Timeout: 300
+      MemorySize: 2048
+      Environment:
+        Variables:
+          SNOW_USER: !Ref SnowUser
+          SNOW_PASS: !Ref SnowPass
+          SKI_MCP_CACHE_BUCKET: !Ref CacheBucketName
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+              Resource: !Sub "arn:aws:s3:::${CacheBucketName}/*"
+      Events:
+        PreWarmSchedule:
+          Type: Schedule
+          Properties:
+            Schedule: rate(3 hours)
+            Input: '{}'
+    Metadata:
+      DockerContext: ./
+      DockerTag: python3.12-v1
+      Dockerfile: scraper_lambda/Dockerfile
+
+Outputs:
+  ScraperFunctionArn:
+    Description: ARN the MCP server Lambda invokes for on-demand/refresh scrapes
+    Value: !GetAtt ScraperFunction.Arn
+  ScraperFunctionName:
+    Value: !Ref ScraperFunction
+  CacheBucket:
+    Value: !Ref CacheBucketName

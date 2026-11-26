@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.Python
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+.venv*/
+venv/
+
+# Secrets — never commit real credentials or tokens.
+# .env.deploy holds SNOW_USER/SNOW_PASS, read by scripts/deploy_scraper.sh and
+# passed to `sam deploy` as parameter overrides — never written into a tracked file.
+.env
+.env.*
+!.env.deploy.example
+
+# AWS SAM build artifacts
+.aws-sam/
+
+# Zappa packaging artifacts
+*.zip
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
+
+# Logs / local output
+logs/
+*.log
+out_snow/
