@@ -85,22 +85,27 @@ def _extract_dynamic_forecast_data(soup: BeautifulSoup) -> list[dict]:
     date_row = forecast_table.find("tr", {"data-row": "days"})
     if date_row:
         for cell in date_row.find_all("td", class_="forecast-table-days__cell"):
+            # The leading partial-day column (today's remaining hours, when the
+            # table is expanded) has no day-name/day-number div — only a bare
+            # data-date. Skipping it here (as an earlier version did) silently
+            # shifted every later period's data by one column, since colspan
+            # accounting still has to include it.
             day_name = cell.find("div", class_="forecast-table-days__name")
             day_num = cell.find("div", class_="forecast-table-days__date")
-            if day_name and day_num:
-                date_headers.append({
-                    "date": cell.get("data-date", ""),
-                    "day_name": day_name.get_text(strip=True),
-                    "day_num": day_num.get_text(strip=True),
-                    "colspan": int(cell.get("colspan", 1)),
-                })
+            date_headers.append({
+                "date": cell.get("data-date", ""),
+                "day_name": day_name.get_text(strip=True) if day_name else "",
+                "day_num": day_num.get_text(strip=True) if day_num else "",
+                "colspan": int(cell.get("colspan", 1)),
+            })
 
     time_headers = []
     time_row = forecast_table.find("tr", {"data-row": "time"})
     if time_row:
         for cell in time_row.find_all("td"):
             span = cell.find("span", class_="en") or cell.find("span")
-            time_headers.append(span.get_text(strip=True) if span else cell.get_text(strip=True))
+            label = span.get_text(strip=True) if span else cell.get_text(strip=True)
+            time_headers.append({"label": label, "hour": cell.get("data-hour")})
 
     weather_rows = {
         name: forecast_table.find("tr", {"data-row": name})
@@ -121,7 +126,8 @@ def _extract_dynamic_forecast_data(soup: BeautifulSoup) -> list[dict]:
                 "date": date_header["date"],
                 "day_name": date_header["day_name"],
                 "day_num": date_header["day_num"],
-                "time_period": time_headers[period_idx],
+                "time_period": time_headers[period_idx]["label"],
+                "hour": time_headers[period_idx]["hour"],
             }
 
             for row_name, row in weather_rows.items():
@@ -160,7 +166,9 @@ def _extract_dynamic_forecast_data(soup: BeautifulSoup) -> list[dict]:
                         text = rain_amount.find("span", class_="rain-amount__value")
                         period["rain_amount_mm"] = value or (text.get_text(strip=True) if text else rain_amount.get_text(strip=True))
                 elif row_name in ("temperature-max", "temperature-min", "temperature-chill"):
-                    value = cell.get("data-value", "")
+                    # data-value lives on the inner container div, not the <td> itself.
+                    container = cell.find("div", class_="temp-value")
+                    value = container.get("data-value", "") if container else cell.get("data-value", "")
                     period[row_name.replace("-", "_") + "_c"] = value or cell.get_text(strip=True)
                 elif row_name == "humidity":
                     span = cell.find("span")
@@ -233,6 +241,25 @@ def scrape_resort(resort: str, elevation: str = "mid") -> dict:
         try:
             page.wait_for_load_state("networkidle", timeout=5000)
         except PWTimeout:
+            pass
+
+        # Premium accounts get an hourly breakdown (8 slots/day instead of 3)
+        # behind a "View Hourly" toggle. Clicking that button in real Chromium
+        # is unreliable — some third-party script on the page keeps re-attaching
+        # capture-phase click listeners to it that appear to swallow later
+        # listeners, so Playwright's click intermittently never reaches the
+        # app's own handler. The toggle itself just calls
+        # `document.querySelector('fc-forecast-table').content.expandAll()`
+        # (reverse-engineered from the page's own JS bundle) — calling that
+        # directly sidesteps the click entirely and reliably expands the table
+        # in place (no extra network request; the hourly data is already in
+        # the page, just rendered collapsed into 3 slots/day by default).
+        try:
+            page.evaluate(
+                "document.querySelector('fc-forecast-table')?.content?.expandAll()"
+            )
+            page.wait_for_timeout(1000)
+        except Exception:  # noqa: BLE001 — fall back to the 3-period/day view rather than failing the scrape
             pass
 
         html = page.content()
