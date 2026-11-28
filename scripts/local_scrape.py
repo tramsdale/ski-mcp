@@ -10,7 +10,10 @@ uses) so there's only one place credentials live locally.
 """
 import os
 import sys
+import time
 from pathlib import Path
+
+PAUSE_BETWEEN_SCRAPES_SECONDS = 10
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -35,6 +38,7 @@ def main():
                 print(f"{resort} ({elevation}): ok, {len(data['periods'])} periods")
             except (LoginError, ResortNotFoundError) as e:
                 print(f"{resort} ({elevation}): FAILED - {e}")
+            time.sleep(PAUSE_BETWEEN_SCRAPES_SECONDS)
 
 
 if __name__ == "__main__":

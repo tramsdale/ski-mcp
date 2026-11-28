@@ -206,6 +206,13 @@ def scrape_resort(resort: str, elevation: str = "mid") -> dict:
         )
         storage_state = s3cache.get_session_state()
         context = browser.new_context(storage_state=storage_state) if storage_state else browser.new_context()
+        # We only ever read text/data-attributes out of the DOM, never render
+        # anything visually — images/media/fonts cost real CPU/memory/bandwidth
+        # for no benefit, which matters on resource-constrained HA hardware.
+        context.route(
+            re.compile(r".*"),
+            lambda route: route.abort() if route.request.resource_type in ("image", "media", "font") else route.continue_(),
+        )
         page = context.new_page()
         page.goto(url, wait_until="domcontentloaded")
         html = page.content()
@@ -256,4 +263,5 @@ def scrape_resort(resort: str, elevation: str = "mid") -> dict:
         "periods": periods,
     }
     s3cache.put_cached_forecast(resort, elevation, data)
+    s3cache.update_history(resort, elevation, periods)
     return data

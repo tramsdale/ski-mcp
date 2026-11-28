@@ -65,6 +65,33 @@ def _get_forecast(resort: str, elevation: str = "mid", days: int = 6, max_age_mi
     return _trim_to_days(data, days)
 
 
+def _get_snow_history(resort: str, elevation: str = "mid", days: int = 30) -> dict:
+    resort = normalize_resort_slug(resort)
+    elevation = validate_elevation(elevation)
+    history = s3cache.get_history(resort, elevation)
+
+    recent_dates = sorted(history.keys(), reverse=True)[:days]
+    by_date = {}
+    total_snow_cm = 0.0
+    for date in recent_dates:
+        day_total = 0.0
+        for period in history[date]:
+            try:
+                day_total += float(period.get("snow_amount_cm", 0) or 0)
+            except ValueError:
+                pass
+        by_date[date] = {"periods": history[date], "day_total_snow_cm": round(day_total, 1)}
+        total_snow_cm += day_total
+
+    return {
+        "resort": resort,
+        "elevation": elevation,
+        "days_covered": len(by_date),
+        "total_snow_cm": round(total_snow_cm, 1),
+        "by_date": dict(sorted(by_date.items())),
+    }
+
+
 def _compare_resorts(resorts: list[str] | None, elevation: str = "mid", days: int = 6) -> dict:
     resorts = resorts or FAVORITES
     out = {}
@@ -122,6 +149,27 @@ _MCP_TOOLS = [
             },
         },
     },
+    {
+        "name": "get_snow_history",
+        "description": (
+            "Look back at actual recent conditions for a resort, built from our own archive of "
+            "past scrapes (snow-forecast.com has no clean 'actual snowfall by day' feed of its own — "
+            "its /history page is long-term climatological averages, not this-season actuals). Each "
+            "day's entry is the latest-known forecast for that date, captured just before it rolled "
+            "off the forecast window, which is a decent approximation of what actually happened. "
+            "This only has data from whenever scraping started — there's no retroactive history "
+            "before that, so early on this may cover very few days."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "resort":     {"type": "string",  "description": "Resort name, e.g. 'Morzine', 'Les Gets', 'Avoriaz'"},
+                "elevation":  {"type": "string",  "description": "Mountain elevation band: 'top', 'mid', or 'bot' (default 'mid')"},
+                "days":       {"type": "integer", "description": "How many of the most recent archived days to return (default 30)"},
+            },
+            "required": ["resort"],
+        },
+    },
 ]
 
 
@@ -167,7 +215,12 @@ def mcp():
                 "\n"
                 "FIELDS: each forecast period includes snow_amount_cm, wind_speed/wind_direction, "
                 "temperature_max_c/temperature_min_c/temperature_chill_c, freezing_level_m, "
-                "humidity_pct, and a weather_phrase summary."
+                "humidity_pct, and a weather_phrase summary.\n"
+                "\n"
+                "HISTORY: get_snow_history looks backwards using our own archive (built from each "
+                "day's last-known forecast before it rolled off the window), not anything "
+                "snow-forecast.com itself provides as 'actuals'. Only has data from whenever "
+                "scraping started — don't expect deep history yet."
             ),
         })
 
@@ -193,6 +246,12 @@ def mcp():
                     args.get("resorts"),
                     args.get("elevation", "mid"),
                     int(args.get("days", 6)),
+                )
+            elif name == "get_snow_history":
+                result = _get_snow_history(
+                    args["resort"],
+                    args.get("elevation", "mid"),
+                    int(args.get("days", 30)),
                 )
             else:
                 return err(-32601, f"Unknown tool: {name!r}")

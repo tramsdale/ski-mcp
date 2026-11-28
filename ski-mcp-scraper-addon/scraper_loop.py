@@ -15,6 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+PAUSE_BETWEEN_SCRAPES_SECONDS = 10
+
 OPTIONS_FILE = Path("/data/options.json")
 if OPTIONS_FILE.exists():
     options = json.loads(OPTIONS_FILE.read_text())
@@ -42,6 +44,7 @@ def scrape_once():
                 print(f"{resort} ({elevation}): ok, {len(data['periods'])} periods", flush=True)
             except (LoginError, ResortNotFoundError) as e:
                 print(f"{resort} ({elevation}): FAILED - {e}", flush=True)
+            time.sleep(PAUSE_BETWEEN_SCRAPES_SECONDS)
 
 
 def main():
