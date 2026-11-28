@@ -1,5 +1,5 @@
 name: "Ski MCP Scraper"
-version: "1.0.0"
+version: "1.1.0"
 slug: "ski_mcp_scraper"
 description: "Logs into snow-forecast.com (premium) and caches Morzine/Les-Gets/Avoriaz forecasts to S3 for the ski-mcp Claude MCP server."
 url: "https://github.com/tramsdale/ski-mcp"
