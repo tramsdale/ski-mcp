@@ -235,11 +235,13 @@ def scrape_resort(resort: str, elevation: str = "mid") -> dict:
 
     has_forecast = "forecast-table" in html or 'class="forecast-table-days"' in html
     if not has_forecast or len(html) < 100_000:
+        logged_in_false = '"logged_in":false' in html
+        logged_in_true = '"logged_in":true' in html
         raise ResortNotFoundError(
             f"{resort!r} ({elevation}) doesn't look like a valid resort on snow-forecast.com — "
             f"check the slug matches the site's URL exactly, e.g. https://www.snow-forecast.com/resorts/{resort}/12day/{elevation} "
-            f"[debug: html_len={len(html)} logged_in_false={'\"logged_in\":false' in html} "
-            f"logged_in_true={'\"logged_in\":true' in html} snippet={html[:500]!r}]"
+            f"[debug: html_len={len(html)} logged_in_false={logged_in_false} "
+            f"logged_in_true={logged_in_true} snippet={html[:500]!r}]"
         )
 
     soup = BeautifulSoup(html, "lxml")
