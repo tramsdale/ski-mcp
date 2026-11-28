@@ -189,7 +189,21 @@ def scrape_resort(resort: str, elevation: str = "mid") -> dict:
     url = _resort_url(resort, elevation)
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        # Lambda's container doesn't support the kernel capabilities Chromium's
+        # sandbox needs, has a too-small /dev/shm, and can't handle Chromium's
+        # normal multi-process/zygote model — without all of these, context
+        # creation crashes with a bare "Target crashed" right after launch.
+        browser = p.chromium.launch(
+            headless=True,
+            args=[
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-dev-shm-usage",
+                "--single-process",
+                "--no-zygote",
+                "--disable-gpu",
+            ],
+        )
         storage_state = s3cache.get_session_state()
         context = browser.new_context(storage_state=storage_state) if storage_state else browser.new_context()
         page = context.new_page()
@@ -223,7 +237,9 @@ def scrape_resort(resort: str, elevation: str = "mid") -> dict:
     if not has_forecast or len(html) < 100_000:
         raise ResortNotFoundError(
             f"{resort!r} ({elevation}) doesn't look like a valid resort on snow-forecast.com — "
-            f"check the slug matches the site's URL exactly, e.g. https://www.snow-forecast.com/resorts/{resort}/12day/{elevation}"
+            f"check the slug matches the site's URL exactly, e.g. https://www.snow-forecast.com/resorts/{resort}/12day/{elevation} "
+            f"[debug: html_len={len(html)} logged_in_false={'\"logged_in\":false' in html} "
+            f"logged_in_true={'\"logged_in\":true' in html} snippet={html[:500]!r}]"
         )
 
     soup = BeautifulSoup(html, "lxml")

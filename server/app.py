@@ -3,23 +3,22 @@ ski-mcp server — deployable to AWS Lambda via Zappa.
 
 MCP endpoint: POST /mcp  (Claude / any MCP client)
 
-This Flask app is intentionally lightweight (no Playwright) — it reads
-cached forecast data from S3 and, on a cache miss, invokes the separate
-scraper Lambda (see ../scraper_lambda) which actually runs the headless
-browser. That split keeps this app's Zappa package small and keeps the
-29-second API Gateway timeout in mind: only ever waits on ONE on-demand
-single-resort scrape per tool call, never a multi-resort sweep.
+This Flask app only ever reads cached forecast data from S3 — it never runs
+Playwright and never invokes a scraper on demand. Scraping happens outside
+AWS entirely (initially a local cron job, eventually a Home Assistant
+add-on — see core/scraper.py's docstring), because snow-forecast.com sits
+behind Cloudflare, which flags AWS's own IP ranges as bots and serves a JS
+challenge instead of the real page. A Lambda can never reliably solve that
+challenge, so there's no point in this app trying to trigger one.
 
 Environment variables:
-    SCRAPER_FUNCTION_NAME  — name of the scraper Lambda to invoke
-    SKI_MCP_CACHE_BUCKET   — S3 bucket the scraper caches results into (read here via core.s3cache)
+    SKI_MCP_CACHE_BUCKET — S3 bucket the external scraper writes into (read here via core.s3cache)
 """
 import json
-import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
-import boto3
 from flask import Flask, jsonify, request
 
 # Allow importing core/ from the parent directory (local dev). When deployed
@@ -28,26 +27,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import s3cache  # noqa: E402
 from core.resorts import FAVORITES, normalize_resort_slug, validate_elevation  # noqa: E402
 
-SCRAPER_FUNCTION_NAME = os.environ.get("SCRAPER_FUNCTION_NAME", "ski-mcp-scraper")
-
-_lambda = boto3.client("lambda")
-
 app = Flask(__name__)
 
 
 # ── Core logic (shared between MCP tools) ──────────────────────────────────────
-
-def _invoke_scraper(resort: str, elevation: str) -> dict:
-    response = _lambda.invoke(
-        FunctionName=SCRAPER_FUNCTION_NAME,
-        InvocationType="RequestResponse",
-        Payload=json.dumps({"resort": resort, "elevation": elevation}).encode("utf-8"),
-    )
-    body = json.loads(response["Payload"].read())
-    if not body.get("ok"):
-        raise RuntimeError(body.get("error", "scrape failed for an unknown reason"))
-    return body["data"]
-
 
 def _trim_to_days(data: dict, days: int | None) -> dict:
     if not days:
@@ -67,9 +50,18 @@ def _trim_to_days(data: dict, days: int | None) -> dict:
 def _get_forecast(resort: str, elevation: str = "mid", days: int = 6, max_age_minutes: int = 180) -> dict:
     resort = normalize_resort_slug(resort)
     elevation = validate_elevation(elevation)
-    data = s3cache.get_cached_forecast(resort, elevation, max_age_minutes=max_age_minutes)
+    data = s3cache.get_cached_forecast(resort, elevation)
     if data is None:
-        data = _invoke_scraper(resort, elevation)
+        raise RuntimeError(
+            f"No cached forecast yet for {resort!r} ({elevation}). Scraping currently runs on a "
+            f"schedule outside AWS (not live, see server docstring) — this resort just hasn't been "
+            f"fetched yet. Favorites (Morzine, Les-Gets, Avoriaz) are scraped regularly; anything "
+            f"else needs a manual local/Home-Assistant scrape run first."
+        )
+
+    scraped_at = datetime.fromisoformat(data["scraped_at"])
+    age_minutes = (datetime.now(timezone.utc) - scraped_at).total_seconds() / 60
+    data = {**data, "age_minutes": round(age_minutes), "stale": age_minutes > max_age_minutes}
     return _trim_to_days(data, days)
 
 
@@ -85,12 +77,6 @@ def _compare_resorts(resorts: list[str] | None, elevation: str = "mid", days: in
     return {"elevation": validate_elevation(elevation), "resorts": out}
 
 
-def _refresh_forecast(resort: str, elevation: str = "mid") -> dict:
-    resort = normalize_resort_slug(resort)
-    elevation = validate_elevation(elevation)
-    return _invoke_scraper(resort, elevation)
-
-
 # ── MCP endpoint (Streamable HTTP, protocol version 2024-11-05) ────────────────
 
 _MCP_TOOLS = [
@@ -99,12 +85,13 @@ _MCP_TOOLS = [
         "description": (
             "Get the snow-forecast.com forecast for a ski resort — snow accumulation, wind, "
             "temperature, freezing level and weather phrase per time period. "
-            "Works for ANY resort on snow-forecast.com, not just your favorites — pass the resort "
-            "name roughly as it appears on the site (e.g. 'Morzine', 'Les Gets', 'Val d'Isere'); "
-            "it's normalized to the site's URL slug automatically. "
-            "Morzine, Les-Gets and Avoriaz are kept pre-warmed in cache and will usually respond "
-            "fastest; other resorts are scraped live on demand, which can occasionally be slow — "
-            "if a call times out, just retry, the result will be cached by then."
+            "Pass the resort name roughly as it appears on the site (e.g. 'Morzine', 'Les Gets', "
+            "'Val d'Isere'); it's normalized to the site's URL slug automatically. "
+            "Scraping runs on a schedule OUTSIDE this tool (not live-on-demand), so this only "
+            "returns resorts that have actually been scraped already — Morzine, Les-Gets and "
+            "Avoriaz are kept pre-warmed and will normally be available; anything else returns a "
+            "clear 'not cached yet' error rather than data. The result includes age_minutes and a "
+            "stale flag so you know how fresh it is."
         ),
         "inputSchema": {
             "type": "object",
@@ -112,7 +99,7 @@ _MCP_TOOLS = [
                 "resort":           {"type": "string",  "description": "Resort name, e.g. 'Morzine', 'Les Gets', 'Avoriaz', 'Chamonix'"},
                 "elevation":        {"type": "string",  "description": "Mountain elevation band: 'top', 'mid', or 'bot' (default 'mid')"},
                 "days":             {"type": "integer", "description": "Number of forecast days to return (default 6)"},
-                "max_age_minutes":  {"type": "integer", "description": "Serve cached data up to this old before re-scraping (default 180)"},
+                "max_age_minutes":  {"type": "integer", "description": "Age threshold in minutes above which the result is flagged 'stale': true (default 180). Data is still returned either way."},
             },
             "required": ["resort"],
         },
@@ -123,8 +110,8 @@ _MCP_TOOLS = [
             "Compare the forecast across several resorts side by side for the same elevation and "
             "date range — handy for 'where's the best snow this week' questions. "
             "Defaults to your 3 favorites (Morzine, Les-Gets, Avoriaz) if no resort list is given. "
-            "Comparing several resorts that AREN'T already cached at once can be slow (each one may "
-            "need a live scrape) — safest with the favorites or resorts you've already queried recently."
+            "Only ever reads cached data (see get_forecast) — a resort that's never been scraped "
+            "shows up with an 'error' entry instead of data rather than failing the whole call."
         ),
         "inputSchema": {
             "type": "object",
@@ -133,21 +120,6 @@ _MCP_TOOLS = [
                 "elevation":  {"type": "string", "description": "Mountain elevation band: 'top', 'mid', or 'bot' (default 'mid')"},
                 "days":       {"type": "integer", "description": "Number of forecast days to return (default 6)"},
             },
-        },
-    },
-    {
-        "name": "refresh_forecast",
-        "description": (
-            "Force a fresh live scrape of one resort, bypassing the cache — use when the user "
-            "explicitly wants the very latest data right now rather than whatever's cached."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "resort":     {"type": "string", "description": "Resort name"},
-                "elevation":  {"type": "string", "description": "Mountain elevation band: 'top', 'mid', or 'bot' (default 'mid')"},
-            },
-            "required": ["resort"],
         },
     },
 ]
@@ -178,16 +150,15 @@ def mcp():
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "ski-mcp", "version": "0.1.0"},
             "instructions": (
-                "This server provides live, logged-in snow-forecast.com data for ski guides.\n"
+                "This server provides logged-in snow-forecast.com data for ski guides.\n"
                 "\n"
-                "FAVORITES: Morzine, Les-Gets and Avoriaz are scraped every 3 hours in the "
-                "background, so get_forecast/compare_resorts for those three is normally fast.\n"
-                "\n"
-                "ANY RESORT: get_forecast and refresh_forecast accept any resort on "
-                "snow-forecast.com, not just the favorites — pass a natural resort name, it's "
-                "normalized to the site's URL slug. A first-ever call for an uncached resort does "
-                "a live scrape and can occasionally be slow enough to time out; if that happens, "
-                "just call it again — it'll be cached the second time.\n"
+                "SCRAPING IS SCHEDULED, NOT LIVE: data is fetched by a process outside AWS (a local "
+                "job, migrating to a Home Assistant add-on) roughly every few hours — snow-forecast.com "
+                "sits behind Cloudflare, which blocks AWS's own IP ranges, so this server cannot "
+                "trigger a scrape itself. get_forecast/compare_resorts only ever read whatever's "
+                "already cached, and tell you its age (age_minutes, stale). Morzine, Les-Gets and "
+                "Avoriaz are the resorts kept regularly refreshed; any other resort needs a manual "
+                "scrape run first and will otherwise return a clear 'not cached yet' error.\n"
                 "\n"
                 "ELEVATION: 'top'/'mid'/'bot' correspond to the top of the lift system, mid-mountain, "
                 "and the valley/base — conditions can differ a lot between them, especially late "
@@ -223,8 +194,6 @@ def mcp():
                     args.get("elevation", "mid"),
                     int(args.get("days", 6)),
                 )
-            elif name == "refresh_forecast":
-                result = _refresh_forecast(args["resort"], args.get("elevation", "mid"))
             else:
                 return err(-32601, f"Unknown tool: {name!r}")
         except KeyError as e:

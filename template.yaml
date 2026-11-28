@@ -1,11 +1,19 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Transform: AWS::Serverless-2016-10-31
 Description: >
   ski-mcp scraper — logs into snow-forecast.com and caches forecast data to
   S3. Scheduled pre-warm sweep over the favorite resorts; also invoked
   directly (sync or async) by the MCP server Lambda for on-demand resorts.
 
+  Plain CloudFormation rather than SAM: the function's container image is
+  built and pushed to ECR by scripts/deploy_scraper.sh ahead of time (SAM's
+  own `sam build` image step has no network access to download Chromium in
+  this environment), so this template just wires up a Lambda pointing at an
+  already-pushed ImageUri.
+
 Parameters:
+  ImageUri:
+    Type: String
+    Description: ECR image URI (with tag/digest) pushed by scripts/deploy_scraper.sh
   SnowUser:
     Type: String
     NoEcho: true
@@ -17,23 +25,39 @@ Parameters:
     Default: ski-mcp-cache-758655430746
 
 Resources:
-  CacheBucket:
-    Type: AWS::S3::Bucket
+  ExecutionRole:
+    Type: AWS::IAM::Role
     Properties:
-      BucketName: !Ref CacheBucketName
-      LifecycleConfiguration:
-        Rules:
-          - Id: ExpireOldForecasts
-            Status: Enabled
-            Prefix: forecast/
-            ExpirationInDays: 14
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: CacheBucketAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub "arn:aws:s3:::${CacheBucketName}/*"
 
   ScraperFunction:
-    Type: AWS::Serverless::Function
+    Type: AWS::Lambda::Function
     Properties:
+      FunctionName: ski-mcp-scraper
       PackageType: Image
       Architectures:
         - arm64
+      Code:
+        ImageUri: !Ref ImageUri
+      Role: !GetAtt ExecutionRole.Arn
       Timeout: 300
       MemorySize: 2048
       Environment:
@@ -41,23 +65,24 @@ Resources:
           SNOW_USER: !Ref SnowUser
           SNOW_PASS: !Ref SnowPass
           SKI_MCP_CACHE_BUCKET: !Ref CacheBucketName
-      Policies:
-        - Statement:
-            - Effect: Allow
-              Action:
-                - s3:GetObject
-                - s3:PutObject
-              Resource: !Sub "arn:aws:s3:::${CacheBucketName}/*"
-      Events:
-        PreWarmSchedule:
-          Type: Schedule
-          Properties:
-            Schedule: rate(3 hours)
-            Input: '{}'
-    Metadata:
-      DockerContext: ./
-      DockerTag: python3.12-v1
-      Dockerfile: scraper_lambda/Dockerfile
+
+  PreWarmScheduleRule:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(3 hours)
+      State: ENABLED
+      Targets:
+        - Id: ScraperFunctionTarget
+          Arn: !GetAtt ScraperFunction.Arn
+          Input: '{}'
+
+  PreWarmSchedulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ScraperFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt PreWarmScheduleRule.Arn
 
 Outputs:
   ScraperFunctionArn:

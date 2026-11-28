@@ -16,6 +16,9 @@ dev = ["pytest", "pytest-mock"]
 scraper = ["playwright>=1.48.0", "beautifulsoup4>=4.12.3", "lxml>=5.3.0", "python-dotenv>=1.0.1"]
 server = ["flask>=3.1", "zappa>=0.59", "requests"]
 
+[tool.hatch.build.targets.wheel]
+packages = ["core", "server"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

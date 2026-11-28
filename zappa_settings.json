@@ -10,10 +10,7 @@
         "timeout_seconds": 29,
         "memory_size": 512,
         "keep_warm": false,
-        "domain": "ski-mcp.tcla.me",
-        "certificate_arn": "arn:aws:acm:eu-west-2:758655430746:certificate/fbfbd538-7145-4042-a61c-ce9aa47ce765",
         "environment_variables": {
-            "SCRAPER_FUNCTION_NAME": "ski-mcp-scraper",
             "SKI_MCP_CACHE_BUCKET": "ski-mcp-cache-758655430746"
         },
         "exclude": [

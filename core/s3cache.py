@@ -6,8 +6,6 @@ cold starts and across the two functions.
 """
 import json
 import os
-import time
-from datetime import datetime, timezone
 
 import boto3
 from botocore.exceptions import ClientError
@@ -22,8 +20,13 @@ def _forecast_key(resort: str, elevation: str) -> str:
     return f"forecast/{resort}/{elevation}.json"
 
 
-def get_cached_forecast(resort: str, elevation: str, max_age_minutes: int | None = None) -> dict | None:
-    """Return the cached forecast for (resort, elevation), or None if missing/stale."""
+def get_cached_forecast(resort: str, elevation: str) -> dict | None:
+    """Return the cached forecast for (resort, elevation), or None if never scraped.
+
+    No age filtering here — there's no live on-demand scrape to fall back to
+    (scraping runs on a schedule outside AWS, see core/scraper.py's docstring),
+    so callers decide what to do with a stale-but-present result themselves.
+    """
     try:
         obj = _s3.get_object(Bucket=BUCKET, Key=_forecast_key(resort, elevation))
     except ClientError as e:
@@ -31,15 +34,7 @@ def get_cached_forecast(resort: str, elevation: str, max_age_minutes: int | None
             return None
         raise
 
-    data = json.loads(obj["Body"].read())
-
-    if max_age_minutes is not None:
-        scraped_at = datetime.fromisoformat(data["scraped_at"])
-        age_minutes = (datetime.now(timezone.utc) - scraped_at).total_seconds() / 60
-        if age_minutes > max_age_minutes:
-            return None
-
-    return data
+    return json.loads(obj["Body"].read())
 
 
 def put_cached_forecast(resort: str, elevation: str, data: dict) -> None:
