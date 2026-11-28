@@ -23,17 +23,18 @@ if env_file.exists():
             key, _, value = line.partition("=")
             os.environ.setdefault(key.strip(), value.strip())
 
-from core.resorts import FAVORITES  # noqa: E402
+from core.resorts import FAVORITES, VALID_ELEVATIONS  # noqa: E402
 from core.scraper import LoginError, ResortNotFoundError, scrape_resort  # noqa: E402
 
 
 def main():
     for resort in FAVORITES:
-        try:
-            data = scrape_resort(resort, "mid")
-            print(f"{resort}: ok, {len(data['periods'])} periods")
-        except (LoginError, ResortNotFoundError) as e:
-            print(f"{resort}: FAILED - {e}")
+        for elevation in VALID_ELEVATIONS:
+            try:
+                data = scrape_resort(resort, elevation)
+                print(f"{resort} ({elevation}): ok, {len(data['periods'])} periods")
+            except (LoginError, ResortNotFoundError) as e:
+                print(f"{resort} ({elevation}): FAILED - {e}")
 
 
 if __name__ == "__main__":
