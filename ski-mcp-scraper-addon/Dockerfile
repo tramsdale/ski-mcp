@@ -6,7 +6,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY ski-mcp-scraper-addon/requirements.txt ./requirements.txt
+COPY requirements.txt ./requirements.txt
 RUN pip3 install --no-cache-dir --break-system-packages -r requirements.txt
 
 # Debian/Ubuntu-based image — Playwright's own installer handles the apt
@@ -14,7 +14,11 @@ RUN pip3 install --no-cache-dir --break-system-packages -r requirements.txt
 # which needed a hand-maintained dnf package list).
 RUN python3 -m playwright install --with-deps chromium
 
+# Supervisor builds each add-on with ITS OWN FOLDER as the Docker build
+# context root (not the whole repo), so core/ can't be COPY'd from the repo
+# root here — it's vendored into this folder instead (kept in sync via
+# scripts/sync_addon_core.sh at the repo root).
 COPY core/ ./core/
-COPY ski-mcp-scraper-addon/scraper_loop.py ./scraper_loop.py
+COPY scraper_loop.py ./scraper_loop.py
 
 CMD ["python3", "scraper_loop.py"]
