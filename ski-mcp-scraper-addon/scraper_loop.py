@@ -16,6 +16,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 PAUSE_BETWEEN_SCRAPES_SECONDS = 10
+# A transient failure (DNS not up yet after a reboot, a Cloudflare hiccup, a
+# page timeout) gets one retry after this pause, then is skipped until the
+# next cycle. Nothing a single scrape raises may kill the loop: before this,
+# an ERR_NAME_NOT_RESOLVED right after an HA reboot crashed the add-on and
+# no scrapes ran for ~38h (12-14 Dec 2026).
+RETRY_PAUSE_SECONDS = 60
 
 OPTIONS_FILE = Path("/data/options.json")
 if OPTIONS_FILE.exists():
@@ -36,22 +42,54 @@ from core.resorts import FAVORITES, VALID_ELEVATIONS  # noqa: E402
 from core.scraper import LoginError, ResortNotFoundError, scrape_resort  # noqa: E402
 
 
+def scrape_with_retry(resort, elevation):
+    """Scrape one resort/elevation, retrying once on unexpected errors.
+
+    Login and not-found errors aren't transient, so they aren't retried.
+    Returns True on success, False on failure (already logged).
+    """
+    for attempt in (1, 2):
+        try:
+            data = scrape_resort(resort, elevation)
+            print(f"{resort} ({elevation}): ok, {len(data['periods'])} periods", flush=True)
+            return True
+        except (LoginError, ResortNotFoundError) as e:
+            print(f"{resort} ({elevation}): FAILED - {e}", flush=True)
+            return False
+        except Exception as e:  # noqa: BLE001 - must never kill the loop
+            first_line = str(e).splitlines()[0] if str(e) else type(e).__name__
+            if attempt == 1:
+                print(f"{resort} ({elevation}): error ({type(e).__name__}: {first_line}), "
+                      f"retrying in {RETRY_PAUSE_SECONDS}s", flush=True)
+                time.sleep(RETRY_PAUSE_SECONDS)
+            else:
+                print(f"{resort} ({elevation}): FAILED after retry - {type(e).__name__}: {first_line}",
+                      flush=True)
+    return False
+
+
 def scrape_once():
+    ok = failed = 0
     for resort in FAVORITES:
         for elevation in VALID_ELEVATIONS:
-            try:
-                data = scrape_resort(resort, elevation)
-                print(f"{resort} ({elevation}): ok, {len(data['periods'])} periods", flush=True)
-            except (LoginError, ResortNotFoundError) as e:
-                print(f"{resort} ({elevation}): FAILED - {e}", flush=True)
+            if scrape_with_retry(resort, elevation):
+                ok += 1
+            else:
+                failed += 1
             time.sleep(PAUSE_BETWEEN_SCRAPES_SECONDS)
+    return ok, failed
 
 
 def main():
     while True:
         print("--- scrape cycle starting ---", flush=True)
-        scrape_once()
-        print(f"--- scrape cycle done, sleeping {interval_hours}h ---", flush=True)
+        try:
+            ok, failed = scrape_once()
+            print(f"--- scrape cycle done ({ok} ok, {failed} failed), sleeping {interval_hours}h ---",
+                  flush=True)
+        except Exception as e:  # noqa: BLE001 - belt and braces: keep looping
+            print(f"--- scrape cycle aborted ({type(e).__name__}: {e}), sleeping {interval_hours}h ---",
+                  flush=True)
         time.sleep(interval_hours * 3600)
 
 
