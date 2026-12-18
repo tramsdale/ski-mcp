@@ -123,13 +123,36 @@ def _slug(resort: str) -> str:
 
 
 # --------------------------------------------------------------------------- MQTT
+def _supervisor_token() -> str | None:
+    """The Supervisor API token.
+
+    The HA base images run CMD under s6-overlay v3, which starts it with a reset
+    environment, so SUPERVISOR_TOKEN usually isn't in os.environ. s6 keeps the
+    original container environment as one file per variable, so fall back to that.
+    """
+    for name in ("SUPERVISOR_TOKEN", "HASSIO_TOKEN"):
+        if os.environ.get(name):
+            return os.environ[name]
+        path = f"/run/s6/container_environment/{name}"
+        try:
+            with open(path, encoding="utf-8") as fh:
+                value = fh.read().strip()
+            if value:
+                return value
+        except OSError:
+            pass
+    return None
+
+
 def _mqtt_settings():
-    token = os.environ.get("SUPERVISOR_TOKEN")
+    token = _supervisor_token()
     if token:
         req = urllib.request.Request("http://supervisor/services/mqtt",
                                      headers={"Authorization": f"Bearer {token}"})
         with urllib.request.urlopen(req, timeout=10) as resp:
             d = json.load(resp)["data"]
+        if not d.get("host"):
+            raise RuntimeError("Supervisor has no MQTT service (is the Mosquitto add-on running?)")
         return d["host"], int(d["port"]), d.get("username"), d.get("password")
     host = os.environ.get("MQTT_HOST")
     if not host:
@@ -195,7 +218,8 @@ def publish_all(results: dict[str, dict[str, dict]], interval_hours: float) -> N
         print(f"HA publish: MQTT service lookup failed ({type(e).__name__}: {e}) - skipped", flush=True)
         return
     if not settings:
-        print("HA publish: no MQTT broker configured - skipped", flush=True)
+        print("HA publish: no Supervisor token (checked env and /run/s6/container_environment) "
+              "and no MQTT_HOST set - skipped", flush=True)
         return
     import paho.mqtt.client as mqtt  # imported late so scraping still works without it
 
