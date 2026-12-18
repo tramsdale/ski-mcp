@@ -26,3 +26,20 @@ Once this is running reliably, you can stop the local launchd job on your
 Mac (`scripts/local_scrape.py` / `~/Library/LaunchAgents/com.tramsdale.ski-mcp.scraper.plist`)
 — both write to the same S3 cache, so there's no harm running both during
 the transition, but no need to keep the Mac one going afterward.
+
+## Home Assistant sensors (1.3.0+)
+
+After each scrape cycle the add-on also publishes every resort to Home Assistant via **MQTT discovery** (`ha_publish.py`). Broker credentials come from the Supervisor (`services: mqtt:want`), so it works with the Mosquitto add-on and needs no extra config. Publishing is best-effort: a failure is logged and scraping carries on.
+
+One device per resort (**Snow forecast – Morzine / Les Gets / Avoriaz**) with:
+
+| Entity | From | Notes |
+|---|---|---|
+| `sensor.<resort>_snow_24h` / `_snow_72h` / `_snow_total` | mid | cm of new snow from the current period onwards |
+| `sensor.<resort>_temperature` / `_wind_chill` / `_wind` / `_freezing_level` / `_conditions` | mid | current 3-hour period |
+| `sensor.<resort>_next_powder_day` / `_best_day` | mid | first day with ≥ 10 cm; biggest snow day in the forecast |
+| `sensor.<resort>_snow_72h_top` / `_temperature_top` / `_wind_top` | top | |
+| `sensor.<resort>_snow_72h_bottom` / `_temperature_bottom` | bot | village level |
+| `sensor.<resort>_forecast` | all | state = scrape time; attributes `daily_snow`, `periods_mid` (full), `periods_top`, `periods_bot` (time/snow/temp), 6 days, kept < 16 KB for the recorder |
+
+`<resort>` is `morzine`, `les_gets`, `avoriaz`. Sensors go unavailable if two cycles are missed (`expire_after`), so stale snow never shows as current.

@@ -20,5 +20,6 @@ RUN python3 -m playwright install --with-deps chromium
 # scripts/sync_addon_core.sh at the repo root).
 COPY core/ ./core/
 COPY scraper_loop.py ./scraper_loop.py
+COPY ha_publish.py ./ha_publish.py
 
 CMD ["python3", "scraper_loop.py"]

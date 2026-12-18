@@ -40,22 +40,23 @@ else:
 
 from core.resorts import FAVORITES, VALID_ELEVATIONS  # noqa: E402
 from core.scraper import LoginError, ResortNotFoundError, scrape_resort  # noqa: E402
+from ha_publish import publish_all  # noqa: E402
 
 
 def scrape_with_retry(resort, elevation):
     """Scrape one resort/elevation, retrying once on unexpected errors.
 
     Login and not-found errors aren't transient, so they aren't retried.
-    Returns True on success, False on failure (already logged).
+    Returns the scraped data on success, None on failure (already logged).
     """
     for attempt in (1, 2):
         try:
             data = scrape_resort(resort, elevation)
             print(f"{resort} ({elevation}): ok, {len(data['periods'])} periods", flush=True)
-            return True
+            return data
         except (LoginError, ResortNotFoundError) as e:
             print(f"{resort} ({elevation}): FAILED - {e}", flush=True)
-            return False
+            return None
         except Exception as e:  # noqa: BLE001 - must never kill the loop
             first_line = str(e).splitlines()[0] if str(e) else type(e).__name__
             if attempt == 1:
@@ -65,18 +66,24 @@ def scrape_with_retry(resort, elevation):
             else:
                 print(f"{resort} ({elevation}): FAILED after retry - {type(e).__name__}: {first_line}",
                       flush=True)
-    return False
+    return None
 
 
 def scrape_once():
     ok = failed = 0
+    results: dict[str, dict[str, dict]] = {}
     for resort in FAVORITES:
         for elevation in VALID_ELEVATIONS:
-            if scrape_with_retry(resort, elevation):
+            data = scrape_with_retry(resort, elevation)
+            if data is not None:
+                results.setdefault(resort, {})[elevation] = data
                 ok += 1
             else:
                 failed += 1
             time.sleep(PAUSE_BETWEEN_SCRAPES_SECONDS)
+    # Push this cycle's forecasts into Home Assistant (MQTT discovery). Best-effort:
+    # publish_all() logs and swallows its own errors so it can never stop scraping.
+    publish_all(results, interval_hours)
     return ok, failed
 
 
